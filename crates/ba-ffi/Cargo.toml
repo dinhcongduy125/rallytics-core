@@ -1,0 +1,19 @@
+[package]
+name = "ba-ffi"
+description = "UniFFI bindings (Swift + Kotlin) for ba-core. The only crate allowed to contain unsafe (generated)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "ba_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+ba-core = { path = "../ba-core" }
+uniffi = { version = "0.32", features = ["cli"] }
+thiserror = "2"

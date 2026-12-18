@@ -1,0 +1,13 @@
+[package]
+name = "ba-core"
+description = "Rallytics shared core: court geometry, player tracking, movement metrics."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
