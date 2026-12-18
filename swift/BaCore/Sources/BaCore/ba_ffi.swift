@@ -1583,6 +1583,12 @@ public protocol ShuttleWatcherProtocol: AnyObject, Sendable {
     func focalPx()  -> Double
     
     /**
+     * Where the far side's shots came down on the near half, in time order, after `finish`
+     * (same players and hits). Takes seconds on a long video: call it once, at the end.
+     */
+    func landings(players: [PlayerPositions], audioHits: [Double])  -> [FloorLanding]
+    
+    /**
      * `luma`: width × height bytes, tightly packed. `boxes`: player boxes, display px.
      */
     func pushFrame(t: Double, luma: Data, boxes: [BoxRect]) 
@@ -1713,6 +1719,21 @@ open func focalPx() -> Double  {
         uniffiCallStatus in
     uniffi_ba_ffi_fn_method_shuttlewatcher_focal_px(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where the far side's shots came down on the near half, in time order, after `finish`
+     * (same players and hits). Takes seconds on a long video: call it once, at the end.
+     */
+open func landings(players: [PlayerPositions], audioHits: [Double]) -> [FloorLanding]  {
+    return try!  FfiConverterSequenceTypeFloorLanding.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ba_ffi_fn_method_shuttlewatcher_landings(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypePlayerPositions.lower(players),
+        FfiConverterSequenceDouble.lower(audioHits),uniffiCallStatus
     )
 })
 }
@@ -2216,6 +2237,135 @@ public func FfiConverterTypeFlightPoint_lift(_ buf: RustBuffer) throws -> Flight
 #endif
 public func FfiConverterTypeFlightPoint_lower(_ value: FlightPoint) -> RustBuffer {
     return FfiConverterTypeFlightPoint.lower(value)
+}
+
+
+/**
+ * Where a far player's shot came down on (or just off) the near half.
+ */
+public struct FloorLanding: Equatable, Hashable {
+    /**
+     * When (s); for a shot that was hit back, when it would have come down.
+     */
+    public var t: Double
+    /**
+     * Court metres, with the one-sigma uncertainty of each.
+     */
+    public var x: Double
+    public var y: Double
+    public var sigmaX: Double
+    public var sigmaY: Double
+    public var source: FloorSource
+    /**
+     * In by the singles / doubles lines; None when that is too close or too unsure to say.
+     */
+    public var inSingles: Bool?
+    public var inDoubles: Bool?
+    /**
+     * When the far player hit it; None when the shuttle was only seen lying there.
+     */
+    public var tHit: Double?
+    /**
+     * When it was last seen in the air: the end of its flight's `path`.
+     */
+    public var tSeen: Double?
+    /**
+     * It was hit back before it came down.
+     */
+    public var returned: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * When (s); for a shot that was hit back, when it would have come down.
+         */t: Double, 
+        /**
+         * Court metres, with the one-sigma uncertainty of each.
+         */x: Double, y: Double, sigmaX: Double, sigmaY: Double, source: FloorSource, 
+        /**
+         * In by the singles / doubles lines; None when that is too close or too unsure to say.
+         */inSingles: Bool?, inDoubles: Bool?, 
+        /**
+         * When the far player hit it; None when the shuttle was only seen lying there.
+         */tHit: Double?, 
+        /**
+         * When it was last seen in the air: the end of its flight's `path`.
+         */tSeen: Double?, 
+        /**
+         * It was hit back before it came down.
+         */returned: Bool) {
+        self.t = t
+        self.x = x
+        self.y = y
+        self.sigmaX = sigmaX
+        self.sigmaY = sigmaY
+        self.source = source
+        self.inSingles = inSingles
+        self.inDoubles = inDoubles
+        self.tHit = tHit
+        self.tSeen = tSeen
+        self.returned = returned
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FloorLanding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFloorLanding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FloorLanding {
+        return
+            try FloorLanding(
+                t: FfiConverterDouble.read(from: &buf), 
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                sigmaX: FfiConverterDouble.read(from: &buf), 
+                sigmaY: FfiConverterDouble.read(from: &buf), 
+                source: FfiConverterTypeFloorSource.read(from: &buf), 
+                inSingles: FfiConverterOptionBool.read(from: &buf), 
+                inDoubles: FfiConverterOptionBool.read(from: &buf), 
+                tHit: FfiConverterOptionDouble.read(from: &buf), 
+                tSeen: FfiConverterOptionDouble.read(from: &buf), 
+                returned: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FloorLanding, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.t, into: &buf)
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterDouble.write(value.sigmaX, into: &buf)
+        FfiConverterDouble.write(value.sigmaY, into: &buf)
+        FfiConverterTypeFloorSource.write(value.source, into: &buf)
+        FfiConverterOptionBool.write(value.inSingles, into: &buf)
+        FfiConverterOptionBool.write(value.inDoubles, into: &buf)
+        FfiConverterOptionDouble.write(value.tHit, into: &buf)
+        FfiConverterOptionDouble.write(value.tSeen, into: &buf)
+        FfiConverterBool.write(value.returned, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFloorLanding_lift(_ buf: RustBuffer) throws -> FloorLanding {
+    return try FfiConverterTypeFloorLanding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFloorLanding_lower(_ value: FloorLanding) -> RustBuffer {
+    return FfiConverterTypeFloorLanding.lower(value)
 }
 
 
@@ -3139,6 +3289,91 @@ public func FfiConverterTypeCoreError_lower(_ value: CoreError) -> RustBuffer {
     return FfiConverterTypeCoreError.lower(value)
 }
 
+
+/**
+ * How a shuttle's landing is known, the surest first.
+ */
+
+public enum FloorSource: Equatable, Hashable {
+    
+    /**
+     * Seen lying there.
+     */
+    case rested
+    /**
+     * Seen in the air all the way down.
+     */
+    case seen
+    /**
+     * Flown on from where it was last seen, or hit back.
+     */
+    case guessed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FloorSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFloorSource: FfiConverterRustBuffer {
+    typealias SwiftType = FloorSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FloorSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .rested
+        
+        case 2: return .seen
+        
+        case 3: return .guessed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FloorSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .rested:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .seen:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .guessed:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFloorSource_lift(_ buf: RustBuffer) throws -> FloorSource {
+    return try FfiConverterTypeFloorSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFloorSource_lower(_ value: FloorSource) -> RustBuffer {
+    return FfiConverterTypeFloorSource.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -3607,6 +3842,31 @@ fileprivate struct FfiConverterSequenceTypeFlightPoint: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFloorLanding: FfiConverterRustBuffer {
+    typealias SwiftType = [FloorLanding]
+
+    public static func write(_ value: [FloorLanding], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFloorLanding.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FloorLanding] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FloorLanding]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFloorLanding.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeHitTime: FfiConverterRustBuffer {
     typealias SwiftType = [HitTime]
 
@@ -3991,6 +4251,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ba_ffi_checksum_method_shuttlewatcher_focal_px() != 23325) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ba_ffi_checksum_method_shuttlewatcher_landings() != 26348) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ba_ffi_checksum_method_shuttlewatcher_push_frame() != 877) {

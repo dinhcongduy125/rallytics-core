@@ -869,6 +869,39 @@ pub struct ShuttleFlight {
     pub start_height_m: f64,
 }
 
+/// How a shuttle's landing is known, the surest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FloorSource {
+    /// Seen lying there.
+    Rested,
+    /// Seen in the air all the way down.
+    Seen,
+    /// Flown on from where it was last seen, or hit back.
+    Guessed,
+}
+
+/// Where a far player's shot came down on (or just off) the near half.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct FloorLanding {
+    /// When (s); for a shot that was hit back, when it would have come down.
+    pub t: f64,
+    /// Court metres, with the one-sigma uncertainty of each.
+    pub x: f64,
+    pub y: f64,
+    pub sigma_x: f64,
+    pub sigma_y: f64,
+    pub source: FloorSource,
+    /// In by the singles / doubles lines; None when that is too close or too unsure to say.
+    pub in_singles: Option<bool>,
+    pub in_doubles: Option<bool>,
+    /// When the far player hit it; None when the shuttle was only seen lying there.
+    pub t_hit: Option<f64>,
+    /// When it was last seen in the air: the end of its flight's `path`.
+    pub t_seen: Option<f64>,
+    /// It was hit back before it came down.
+    pub returned: bool,
+}
+
 /// A player's positions for tracing shots back (same samples as the replay timeline).
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct PlayerPositions {
@@ -881,6 +914,30 @@ pub struct PlayerPositions {
 #[derive(uniffi::Object)]
 pub struct ShuttleWatcher {
     inner: Mutex<shuttle::ShuttleWatcher>,
+    /// What the last `finish` found, for `landings`.
+    found: Mutex<(Vec<shuttle::Flight>, Vec<shuttle::Shot>)>,
+}
+
+fn player_paths(players: Vec<PlayerPositions>) -> Vec<shuttle::PlayerPath> {
+    players
+        .into_iter()
+        .map(|p| shuttle::PlayerPath {
+            slot: p.slot,
+            samples: p
+                .samples
+                .into_iter()
+                .filter(|s| s.t.is_finite())
+                .map(|s| {
+                    (
+                        s.t,
+                        s.pos
+                            .filter(|q| q.x.is_finite() && q.y.is_finite())
+                            .map(|q| court::CourtPoint::new(q.x, q.y)),
+                    )
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 #[uniffi::export]
@@ -911,6 +968,7 @@ impl ShuttleWatcher {
                 height as usize,
                 flipped,
             )),
+            found: Mutex::default(),
         }))
     }
 
@@ -988,33 +1046,49 @@ impl ShuttleWatcher {
             .restore_state(&json)
     }
 
+    /// Where the far side's shots came down on the near half, in time order, after `finish`
+    /// (same players and hits). Takes seconds on a long video: call it once, at the end.
+    pub fn landings(
+        &self,
+        players: Vec<PlayerPositions>,
+        audio_hits: Vec<f64>,
+    ) -> Vec<FloorLanding> {
+        let w = self.inner.lock().expect("shuttle mutex poisoned");
+        let found = self.found.lock().expect("shuttle mutex poisoned");
+        let (flights, shots) = &*found;
+        let hits: Vec<f64> = audio_hits.into_iter().filter(|t| t.is_finite()).collect();
+        w.landings(flights, shots, &player_paths(players), &hits)
+            .into_iter()
+            .map(|l| FloorLanding {
+                t: l.t,
+                x: l.x,
+                y: l.y,
+                sigma_x: l.sigma_x,
+                sigma_y: l.sigma_y,
+                source: match l.source {
+                    shuttle::landing::FloorSource::Rested => FloorSource::Rested,
+                    shuttle::landing::FloorSource::Seen => FloorSource::Seen,
+                    shuttle::landing::FloorSource::Guessed => FloorSource::Guessed,
+                },
+                in_singles: l.is_in(false),
+                in_doubles: l.is_in(true),
+                t_hit: l.t_hit,
+                t_seen: l.flights.last().map(|&i| flights[i].t_end),
+                returned: l.returned,
+            })
+            .collect()
+    }
+
     pub fn finish(
         &self,
         players: Vec<PlayerPositions>,
         audio_hits: Vec<f64>,
     ) -> Vec<ShuttleFlight> {
         let mut w = self.inner.lock().expect("shuttle mutex poisoned");
-        let paths: Vec<shuttle::PlayerPath> = players
-            .into_iter()
-            .map(|p| shuttle::PlayerPath {
-                slot: p.slot,
-                samples: p
-                    .samples
-                    .into_iter()
-                    .filter(|s| s.t.is_finite())
-                    .map(|s| {
-                        (
-                            s.t,
-                            s.pos
-                                .filter(|q| q.x.is_finite() && q.y.is_finite())
-                                .map(|q| court::CourtPoint::new(q.x, q.y)),
-                        )
-                    })
-                    .collect(),
-            })
-            .collect();
+        let paths = player_paths(players);
         let finite_hits: Vec<f64> = audio_hits.into_iter().filter(|t| t.is_finite()).collect();
         let (flights, shots) = w.finish(&paths, &finite_hits);
+        *self.found.lock().expect("shuttle mutex poisoned") = (flights.clone(), shots.clone());
         let terminal = w.flight.terminal_mps;
         let cam = w.camera().clone();
         flights

@@ -221,6 +221,28 @@ fn main() {
         }
         return;
     }
+    // Where the far side's shots came down, for eval/landing.py; each one also as it looked
+    // `CUTS` seconds before it was last seen, to score the guesses.
+    if let Ok(cuts) = std::env::var("LANDINGS") {
+        let started = std::time::Instant::now();
+        let found = watcher.landings(&flights, &shots, &players, &hits);
+        eprintln!("landings {:.1?}", started.elapsed());
+        let cuts: Vec<f64> = cuts.split(',').filter_map(|c| c.parse().ok()).collect();
+        for l in &found {
+            let early: Vec<_> = cuts
+                .iter()
+                .map(|&c| watcher.landing_seen_until(&flights, &shots, &players, &hits, l, c))
+                .collect();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "landing": l, "in": { "singles": l.is_in(false), "doubles": l.is_in(true) },
+                    "early": early,
+                })
+            );
+        }
+        return;
+    }
     if std::env::var("JSONL").is_ok() {
         if std::env::var("RESTS").is_ok() {
             println!(

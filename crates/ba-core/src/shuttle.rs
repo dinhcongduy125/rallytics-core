@@ -12,6 +12,8 @@
 //!    the shot's speed off the racket. A shuttle loses most of its speed within a few tenths
 //!    of a second, so this is an estimate, sharper when the track starts close to the hit.
 
+pub mod landing;
+
 use crate::court::{CourtPoint, Px};
 use serde::{Deserialize, Serialize};
 
@@ -2207,6 +2209,19 @@ pub fn fit_shot(
     terminal_mps: f64,
     cfg: ShotFitConfig,
 ) -> Option<ShotFit> {
+    fit_shot_cov(cam, track, contact, end, terminal_mps, cfg).map(|f| f.0)
+}
+
+/// `fit_shot`, with the covariance (7 × 7, row-major) of what it solved for: position and
+/// velocity at the contact, and its time.
+fn fit_shot_cov(
+    cam: &Camera,
+    track: &Track,
+    contact: ContactPrior,
+    end: Option<EndPrior>,
+    terminal_mps: f64,
+    cfg: ShotFitConfig,
+) -> Option<(ShotFit, Vec<f64>)> {
     let n = track.t.len();
     if n < 4 {
         return None;
@@ -2486,7 +2501,7 @@ pub fn fit_shot(
     {
         return None;
     }
-    Some(ShotFit {
+    let fit = ShotFit {
         t: t_c,
         p,
         v,
@@ -2500,7 +2515,8 @@ pub fn fit_shot(
         confident,
         held,
         cost,
-    })
+    };
+    Some((fit, cov.iter().map(|c| c * s2).collect()))
 }
 
 /// One shot of a rally for `chain_fit`.
@@ -3434,6 +3450,16 @@ pub fn rests(blobs: &[Blob], cam: &Camera, min_frames: u32) -> Vec<(f64, f64)> {
 
 /// `rests`, with where on the floor the shuttle lay (court m).
 pub fn rests_at(blobs: &[Blob], cam: &Camera, min_frames: u32) -> Vec<(f64, f64, [f64; 2])> {
+    rests_within(blobs, cam, min_frames, 0.5)
+}
+
+/// `rests_at`, up to `margin` (m) outside the court's lines.
+fn rests_within(
+    blobs: &[Blob],
+    cam: &Camera,
+    min_frames: u32,
+    margin: f64,
+) -> Vec<(f64, f64, [f64; 2])> {
     struct Chain {
         anchor: Px,
         last: Px,
@@ -3487,7 +3513,8 @@ pub fn rests_at(blobs: &[Blob], cam: &Camera, min_frames: u32) -> Vec<(f64, f64,
                 return false;
             }
             let f = add(centre, scale(r, -centre[2] / r[2]));
-            (-0.5..6.6).contains(&f[0]) && (-0.5..13.9).contains(&f[1])
+            (-margin..crate::Court::WIDTH + margin).contains(&f[0])
+                && (-margin..crate::Court::LENGTH + margin).contains(&f[1])
         })
         .map(|c| {
             let r = cam.ray(c.anchor);
@@ -3514,6 +3541,9 @@ pub struct ShuttleWatcher {
     rests: Vec<(f64, f64)>,
     /// Where it lay (court m), same order as `rests`.
     rest_spots: Vec<[f64; 2]>,
+    /// When and where it lay on the floor, well outside the lines too (see `landing`). Apart
+    /// from `rests`, which rallies are split by.
+    floor_spots: Vec<(f64, f64, [f64; 2])>,
     /// Starts (`t0`) of the last `finish`'s flights that were no shot (see `rally_shots`).
     pub not_shots: Vec<f64>,
     pub link: LinkConfig,
@@ -3535,6 +3565,8 @@ struct WatcherState {
     rests: Vec<(f64, f64)>,
     #[serde(default)]
     rest_spots: Vec<[f64; 2]>,
+    #[serde(default)]
+    floor_spots: Vec<(f64, f64, [f64; 2])>,
 }
 
 /// Flights last at most ~2.5 s, so windows overlap by this many frames.
@@ -3553,6 +3585,7 @@ impl ShuttleWatcher {
             learned: false,
             rests: Vec::new(),
             rest_spots: Vec::new(),
+            floor_spots: Vec::new(),
             not_shots: Vec::new(),
             link: LinkConfig::default(),
             flight: FlightConfig::default(),
@@ -3649,6 +3682,12 @@ impl ShuttleWatcher {
             learned: self.learned,
             rests,
             rest_spots,
+            floor_spots: self
+                .floor_spots
+                .iter()
+                .filter(|s| [s.0, s.1, s.2[0], s.2[1]].iter().all(|c| c.is_finite()))
+                .copied()
+                .collect(),
         };
         serde_json::to_string(&state).unwrap_or_default()
     }
@@ -3665,6 +3704,7 @@ impl ShuttleWatcher {
         self.flights = state.flights;
         self.rests = state.rests;
         self.rest_spots = state.rest_spots;
+        self.floor_spots = state.floor_spots;
         if state.learned {
             self.learned = true;
             self.flight = Self::learned_flight_config();
@@ -3698,6 +3738,13 @@ impl ShuttleWatcher {
                     self.rest_spots.push(r.2);
                 }
             }
+            let seen_to = self.floor_spots.last().map_or(f64::NEG_INFINITY, |r| r.1);
+            for r in rests_within(&self.blobs, &self.cam, 10, landing::MARGIN_M) {
+                let starts_here = last || self.blobs.iter().any(|b| b.t == r.0 && b.frame < cut);
+                if starts_here && r.0 > seen_to {
+                    self.floor_spots.push(r);
+                }
+            }
         }
         self.blobs.retain(|b| b.frame >= cut);
         self.window_start = cut;
@@ -3706,6 +3753,55 @@ impl ShuttleWatcher {
     /// When the shuttle lay still on our court's floor (start, end; s), found so far.
     pub fn shuttle_rests(&self) -> &[(f64, f64)] {
         &self.rests
+    }
+
+    /// Where the far side's shots came down on the near half, from what `finish` returned.
+    /// Apart from `finish`, which runs again and again while a video is being read.
+    pub fn landings(
+        &self,
+        flights: &[Flight],
+        shots: &[Shot],
+        players: &[PlayerPath],
+        audio_hits: &[f64],
+    ) -> Vec<landing::FloorPoint> {
+        self.finder(flights, shots, players, audio_hits).landings()
+    }
+
+    /// `l` as guessed from no more than was seen until `cut_s` before its last sighting: what
+    /// could be known while the shuttle was still in the air. For the eval.
+    pub fn landing_seen_until(
+        &self,
+        flights: &[Flight],
+        shots: &[Shot],
+        players: &[PlayerPath],
+        audio_hits: &[f64],
+        l: &landing::FloorPoint,
+        cut_s: f64,
+    ) -> Option<landing::FloorPoint> {
+        self.finder(flights, shots, players, audio_hits)
+            .seen_until(l, cut_s)
+    }
+
+    fn finder<'a>(
+        &'a self,
+        flights: &'a [Flight],
+        shots: &[Shot],
+        players: &'a [PlayerPath],
+        audio_hits: &'a [f64],
+    ) -> landing::Finder<'a> {
+        // This match's own shuttle, when its shots told it.
+        let terminal_mps = shots
+            .iter()
+            .find_map(|s| s.fit.as_ref().map(|q| q.terminal_mps))
+            .unwrap_or(self.flight.terminal_mps);
+        landing::Finder::new(
+            &self.cam,
+            flights,
+            &self.floor_spots,
+            players,
+            audio_hits,
+            terminal_mps,
+        )
     }
 
     /// All flights, and the shots among them traced back to a player.
